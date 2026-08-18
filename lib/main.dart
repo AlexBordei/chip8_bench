@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'chip8.dart';
+import 'physics.dart';
 import 'pong_rom.dart';
 import 'raytracer.dart';
 
@@ -61,6 +63,7 @@ class _HomeState extends State<Home> {
   String mode = switch (Uri.base.queryParameters['mode']) {
     'pong' => 'pong',
     'ray' => 'ray',
+    'phys' => 'phys',
     _ => 'bench',
   };
 
@@ -78,6 +81,8 @@ class _HomeState extends State<Home> {
               const SizedBox(width: 12),
               _modeButton('Ray', mode == 'ray', () => setState(() => mode = 'ray')),
               const SizedBox(width: 12),
+              _modeButton('Physics', mode == 'phys', () => setState(() => mode = 'phys')),
+              const SizedBox(width: 12),
               _modeButton('Pong', mode == 'pong', () => setState(() => mode = 'pong')),
             ],
           ),
@@ -85,6 +90,7 @@ class _HomeState extends State<Home> {
             child: switch (mode) {
               'pong' => const GameScreen(),
               'ray' => const RayScreen(),
+              'phys' => const PhysScreen(),
               _ => const BenchScreen(),
             },
           ),
@@ -335,6 +341,160 @@ class _RayScreenState extends State<RayScreen>
       ],
     );
   }
+}
+
+class PhysScreen extends StatefulWidget {
+  const PhysScreen({super.key});
+
+  @override
+  State<PhysScreen> createState() => _PhysScreenState();
+}
+
+class _PhysScreenState extends State<PhysScreen>
+    with SingleTickerProviderStateMixin {
+  static const int bodies = 6000;
+  static const double worldW = 800;
+  static const double worldH = 450;
+
+  late final PhysicsWorld world;
+  late final Ticker _ticker;
+  final Stopwatch _stepWatch = Stopwatch();
+  final Stopwatch _reportWatch = Stopwatch()..start();
+
+  // Point buffer for one-call rendering.
+  final Float32List _pts = Float32List(bodies * 2);
+
+  int _steps = 0;
+  int _computeUs = 0;
+  double _mss = 0;
+  final List<double> _samples = [];
+
+  @override
+  void initState() {
+    super.initState();
+    world = PhysicsWorld(worldW, worldH, bodies, radius: 2);
+    // Deterministic dense grid spawn in the upper half.
+    int i = 0;
+    outer:
+    for (int row = 0; row < 60; row++) {
+      for (int col = 0; col < 100; col++) {
+        if (i >= bodies) break outer;
+        world.addBody(
+            12.0 + col * 7.75 + (row.isOdd ? 2.3 : 0.0), 10.0 + row * 6.0);
+        i++;
+      }
+    }
+    _ticker = createTicker(_onTick)..start();
+  }
+
+  void _onTick(Duration _) {
+    _stepWatch
+      ..reset()
+      ..start();
+    world.step();
+    _stepWatch.stop();
+    _computeUs += _stepWatch.elapsedMicroseconds;
+    _steps++;
+
+    for (int i = 0; i < world.count; i++) {
+      _pts[i * 2] = world.x[i];
+      _pts[i * 2 + 1] = world.y[i];
+    }
+
+    if (_reportWatch.elapsedMilliseconds >= 1000 && _steps > 0) {
+      // ms of pure compute per physics step — immune to rAF throttling.
+      _mss = _computeUs / _steps / 1000;
+      _samples.add(_mss);
+      final line = 'BENCH mode=${kIsWasm ? 'wasm' : 'js'} bench=phys '
+          'bodies=$bodies mss=${_mss.toStringAsFixed(2)} '
+          'avg=${_avg().toStringAsFixed(2)} samples=${_samples.length}';
+      // ignore: avoid_print
+      print(line);
+      SystemChrome.setApplicationSwitcherDescription(
+        ApplicationSwitcherDescription(label: line),
+      );
+      _reportWatch
+        ..reset()
+        ..start();
+      _steps = 0;
+      _computeUs = 0;
+    }
+    setState(() {});
+  }
+
+  double _avg() {
+    if (_samples.isEmpty) return 0;
+    return _samples.reduce((a, b) => a + b) / _samples.length;
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(
+          'PHYSICS $bodies bodies — ${kIsWasm ? 'WASM' : 'JS'}',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 24,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '${_mss.toStringAsFixed(2)} ms/step   '
+          '(avg ${_avg().toStringAsFixed(2)}, n=${_samples.length})',
+          style: const TextStyle(color: Colors.greenAccent, fontSize: 20),
+        ),
+        const SizedBox(height: 16),
+        AspectRatio(
+          aspectRatio: worldW / worldH,
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 32),
+            decoration:
+                BoxDecoration(border: Border.all(color: Colors.white24)),
+            child: CustomPaint(
+              painter: PointsPainter(_pts, world.count, worldW, worldH,
+                  world.radius),
+              size: Size.infinite,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class PointsPainter extends CustomPainter {
+  PointsPainter(this.pts, this.count, this.worldW, this.worldH, this.radius);
+
+  final Float32List pts;
+  final int count;
+  final double worldW;
+  final double worldH;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.width / worldW;
+    canvas.save();
+    canvas.scale(scale, size.height / worldH);
+    final paint = Paint()
+      ..color = Colors.greenAccent
+      ..strokeWidth = radius * 2
+      ..strokeCap = StrokeCap.round;
+    canvas.drawRawPoints(ui.PointMode.points, pts, paint);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant PointsPainter oldDelegate) => true;
 }
 
 class GameScreen extends StatefulWidget {

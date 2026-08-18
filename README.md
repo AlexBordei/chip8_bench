@@ -30,7 +30,24 @@ Caveats: one compute-heavy workload, one machine. UI-bound apps will see smaller
 | ms/frame | 9–17 (varies by environment, JIT warmup) | **~7.7 (same everywhere)** |
 | Speedup | — | **1.2–2.2x** |
 
-The interesting spread: wasm's advantage is **workload-dependent** — ~4.4x on the integer/bit-twiddling interpreter loop, ~2x on float-heavy code (JS engines run doubles natively, so dart2js is already close to metal there). What stays constant is the *consistency*: wasm hits the same number in every environment, with zero warmup, on both workloads.
+## Workload #3: physics engine (memory-bound)
+
+`?mode=phys` runs a third workload: 6,000 Verlet particles with circle collisions resolved through a spatial hash grid — heavy typed-array traffic and pointer-chasing rather than raw arithmetic.
+
+| | dart2js | dart2wasm |
+|---|---|---|
+| ms/step (6,000 bodies) | ~1.96 | ~1.83 |
+| Speedup | — | **~1.1x (near parity)** |
+
+## The three-point curve
+
+| Workload | Bottleneck | wasm speedup |
+|---|---|---|
+| CHIP-8 interpreter | integer / bit ops | **~4.4x** |
+| Ray tracer | floating-point | **~2x** |
+| Physics grid | memory / cache | **~1.1x** |
+
+wasm's advantage tracks how far the workload sits from what JS engines already optimize well: huge on bit-twiddling integer code, moderate on floats (JS runs doubles natively), near zero when the bottleneck is memory bandwidth — cache misses cost the same in any instruction set. What stays constant across all three: wasm hits the same number in every environment, with zero warmup.
 
 ## Run it
 
