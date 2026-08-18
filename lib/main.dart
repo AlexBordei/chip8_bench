@@ -6,6 +6,8 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'chip8.dart';
+import 'gc_bench.dart';
+import 'json_bench.dart';
 import 'physics.dart';
 import 'pong_rom.dart';
 import 'raytracer.dart';
@@ -40,6 +42,10 @@ const List<int> benchRom = [
 
 void main() => runApp(const BenchApp());
 
+final String _jsonDoc = buildJson(500);
+int _jsonOp() => parseChecksum(_jsonDoc);
+int _gcOp() => churn(20000);
+
 class BenchApp extends StatelessWidget {
   const BenchApp({super.key});
 
@@ -64,6 +70,8 @@ class _HomeState extends State<Home> {
     'pong' => 'pong',
     'ray' => 'ray',
     'phys' => 'phys',
+    'json' => 'json',
+    'gc' => 'gc',
     _ => 'bench',
   };
 
@@ -83,6 +91,10 @@ class _HomeState extends State<Home> {
               const SizedBox(width: 12),
               _modeButton('Physics', mode == 'phys', () => setState(() => mode = 'phys')),
               const SizedBox(width: 12),
+              _modeButton('JSON', mode == 'json', () => setState(() => mode = 'json')),
+              const SizedBox(width: 12),
+              _modeButton('GC', mode == 'gc', () => setState(() => mode = 'gc')),
+              const SizedBox(width: 12),
               _modeButton('Pong', mode == 'pong', () => setState(() => mode = 'pong')),
             ],
           ),
@@ -91,6 +103,14 @@ class _HomeState extends State<Home> {
               'pong' => const GameScreen(),
               'ray' => const RayScreen(),
               'phys' => const PhysScreen(),
+              'json' => OpBenchScreen(
+                  title: 'JSON PARSE (500 items, ~86KB)',
+                  benchKey: 'json',
+                  op: _jsonOp),
+              'gc' => OpBenchScreen(
+                  title: 'GC CHURN (20k nodes + lists)',
+                  benchKey: 'gc',
+                  op: _gcOp),
               _ => const BenchScreen(),
             },
           ),
@@ -337,6 +357,112 @@ class _RayScreenState extends State<RayScreen>
                 ? const SizedBox.expand()
                 : RawImage(image: _img, fit: BoxFit.contain),
           ),
+        ),
+      ],
+    );
+  }
+}
+
+class OpBenchScreen extends StatefulWidget {
+  const OpBenchScreen(
+      {required this.title, required this.benchKey, required this.op, super.key});
+
+  final String title;
+  final String benchKey;
+  final int Function() op;
+
+  @override
+  State<OpBenchScreen> createState() => _OpBenchScreenState();
+}
+
+class _OpBenchScreenState extends State<OpBenchScreen>
+    with SingleTickerProviderStateMixin {
+  static const int _budgetUs = 8000;
+
+  late final Ticker _ticker;
+  final Stopwatch _frameWatch = Stopwatch();
+  final Stopwatch _reportWatch = Stopwatch()..start();
+
+  int _ops = 0;
+  int _computeUs = 0;
+  int _check = 0;
+  double _msOp = 0;
+  final List<double> _samples = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_onTick)..start();
+  }
+
+  void _onTick(Duration _) {
+    _frameWatch
+      ..reset()
+      ..start();
+    int done = 0;
+    while (_frameWatch.elapsedMicroseconds < _budgetUs) {
+      _check = widget.op();
+      done++;
+    }
+    _frameWatch.stop();
+    _computeUs += _frameWatch.elapsedMicroseconds;
+    _ops += done;
+
+    if (_reportWatch.elapsedMilliseconds >= 1000 && _ops > 0) {
+      // ms of pure compute per operation — immune to rAF throttling.
+      _msOp = _computeUs / _ops / 1000;
+      _samples.add(_msOp);
+      final line = 'BENCH mode=${kIsWasm ? 'wasm' : 'js'} '
+          'bench=${widget.benchKey} msop=${_msOp.toStringAsFixed(3)} '
+          'avg=${_avg().toStringAsFixed(3)} samples=${_samples.length}';
+      // ignore: avoid_print
+      print(line);
+      SystemChrome.setApplicationSwitcherDescription(
+        ApplicationSwitcherDescription(label: line),
+      );
+      _reportWatch
+        ..reset()
+        ..start();
+      _ops = 0;
+      _computeUs = 0;
+      setState(() {});
+    }
+  }
+
+  double _avg() {
+    if (_samples.isEmpty) return 0;
+    return _samples.reduce((a, b) => a + b) / _samples.length;
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(
+          '${widget.title} — ${kIsWasm ? 'WASM' : 'JS'}',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 24,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '${_msOp.toStringAsFixed(2)} ms/op   '
+          '(avg ${_avg().toStringAsFixed(2)}, n=${_samples.length})',
+          style: const TextStyle(color: Colors.greenAccent, fontSize: 20),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'checksum: $_check',
+          style: const TextStyle(color: Colors.white38, fontSize: 13),
         ),
       ],
     );

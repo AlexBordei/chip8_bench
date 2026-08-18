@@ -39,15 +39,37 @@ Caveats: one compute-heavy workload, one machine. UI-bound apps will see smaller
 | ms/step (6,000 bodies) | ~1.96 | ~1.83 |
 | Speedup | — | **~1.1x (near parity)** |
 
-## The three-point curve
+## Workload #4: JSON parsing (strings)
+
+`?mode=json` parses a deterministic ~86KB JSON document (500 objects: strings, numbers, nested maps/lists) with `jsonDecode` and walks the whole structure into a checksum — the real-world path most apps spend time on.
+
+| | dart2js | dart2wasm |
+|---|---|---|
+| ms/parse | ~0.48 | ~0.41 |
+| Speedup | — | **~1.2x** |
+
+The string-interop tax dart2wasm historically paid isn't visible here on Flutter 3.47.
+
+## Workload #5: GC churn (allocation pressure)
+
+`?mode=gc` deliberately breaks the zero-allocation discipline: each op allocates a 20k-node linked list plus 200 growable lists of boxed ints, traverses them, and lets everything die — WasmGC vs V8's generational collector on realistic object churn.
+
+| | dart2js | dart2wasm |
+|---|---|---|
+| ms/op | ~0.146 | ~0.151 |
+| Speedup | — | **~0.97x — the one workload where JS wins (barely)** |
+
+## The five-point map
 
 | Workload | Bottleneck | wasm speedup |
 |---|---|---|
 | CHIP-8 interpreter | integer / bit ops | **~4.4x** |
 | Ray tracer | floating-point | **~2x** |
+| JSON parse | strings / parsing | **~1.2x** |
 | Physics grid | memory / cache | **~1.1x** |
+| GC churn | allocation / GC | **~0.97x** |
 
-wasm's advantage tracks how far the workload sits from what JS engines already optimize well: huge on bit-twiddling integer code, moderate on floats (JS runs doubles natively), near zero when the bottleneck is memory bandwidth — cache misses cost the same in any instruction set. What stays constant across all three: wasm hits the same number in every environment, with zero warmup.
+wasm's advantage tracks how far the workload sits from what JS engines already optimize well: huge on bit-twiddling integer code, moderate on floats (JS runs doubles natively), thin on strings and memory-bound code, and gone entirely under allocation pressure — V8's generational GC is still a slightly better fit for object churn than WasmGC. What stays constant across all five: wasm hits the same number in every environment, with zero warmup.
 
 ## Run it
 
