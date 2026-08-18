@@ -21,6 +21,17 @@ Two takeaways:
 
 Caveats: one compute-heavy workload, one machine. UI-bound apps will see smaller gains, and packages relying on legacy `dart:html` / `dart:js` interop can block the wasm build entirely.
 
+## Workload #2: ray tracer (floating-point)
+
+`?mode=ray` runs a second workload: a minimal ray tracer (480×270, 3 spheres, checkerboard plane, hard shadows, one reflection bounce) in pure Dart — scalar math, zero allocations per pixel. Where CHIP-8 is integer/bit-op heavy, this one is pure floating-point.
+
+| | dart2js | dart2wasm |
+|---|---|---|
+| ms/frame | 9–17 (varies by environment, JIT warmup) | **~7.7 (same everywhere)** |
+| Speedup | — | **1.2–2.2x** |
+
+The interesting spread: wasm's advantage is **workload-dependent** — ~4.4x on the integer/bit-twiddling interpreter loop, ~2x on float-heavy code (JS engines run doubles natively, so dart2js is already close to metal there). What stays constant is the *consistency*: wasm hits the same number in every environment, with zero warmup, on both workloads.
+
 ## Run it
 
 ```bash

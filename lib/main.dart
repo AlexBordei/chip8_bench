@@ -1,9 +1,12 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'chip8.dart';
 import 'pong_rom.dart';
+import 'raytracer.dart';
 
 // Set at compile time by dart2wasm; false under dart2js.
 const bool kIsWasm = bool.fromEnvironment('dart.tool.dart2wasm');
@@ -55,7 +58,11 @@ class Home extends StatefulWidget {
 }
 
 class _HomeState extends State<Home> {
-  bool pong = Uri.base.queryParameters['mode'] == 'pong';
+  String mode = switch (Uri.base.queryParameters['mode']) {
+    'pong' => 'pong',
+    'ray' => 'ray',
+    _ => 'bench',
+  };
 
   @override
   Widget build(BuildContext context) {
@@ -67,13 +74,19 @@ class _HomeState extends State<Home> {
           Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              _modeButton('Benchmark', !pong, () => setState(() => pong = false)),
+              _modeButton('Benchmark', mode == 'bench', () => setState(() => mode = 'bench')),
               const SizedBox(width: 12),
-              _modeButton('Pong', pong, () => setState(() => pong = true)),
+              _modeButton('Ray', mode == 'ray', () => setState(() => mode = 'ray')),
+              const SizedBox(width: 12),
+              _modeButton('Pong', mode == 'pong', () => setState(() => mode = 'pong')),
             ],
           ),
           Expanded(
-            child: pong ? const GameScreen() : const BenchScreen(),
+            child: switch (mode) {
+              'pong' => const GameScreen(),
+              'ray' => const RayScreen(),
+              _ => const BenchScreen(),
+            },
           ),
         ],
       ),
@@ -197,6 +210,128 @@ class _BenchScreenState extends State<BenchScreen>
         ),
         const SizedBox(height: 16),
         Screen(chip: chip),
+      ],
+    );
+  }
+}
+
+class RayScreen extends StatefulWidget {
+  const RayScreen({super.key});
+
+  @override
+  State<RayScreen> createState() => _RayScreenState();
+}
+
+class _RayScreenState extends State<RayScreen>
+    with SingleTickerProviderStateMixin {
+  static const int rtW = 480;
+  static const int rtH = 270;
+
+  late final RayTracer rt;
+  late final Ticker _ticker;
+  final Stopwatch _frameWatch = Stopwatch();
+  final Stopwatch _reportWatch = Stopwatch()..start();
+
+  ui.Image? _img;
+  bool _decoding = false;
+  int _frames = 0;
+  int _computeUs = 0;
+  double _msf = 0;
+  final List<double> _samples = [];
+
+  @override
+  void initState() {
+    super.initState();
+    rt = RayTracer(rtW, rtH);
+    _ticker = createTicker(_onTick)..start();
+  }
+
+  void _onTick(Duration elapsed) {
+    final t = elapsed.inMicroseconds / 1e6;
+    _frameWatch
+      ..reset()
+      ..start();
+    rt.render(t);
+    _frameWatch.stop();
+    _computeUs += _frameWatch.elapsedMicroseconds;
+    _frames++;
+
+    if (!_decoding) {
+      _decoding = true;
+      // Copy so the decoder never races the next frame's writes.
+      ui.decodeImageFromPixels(
+          Uint8List.fromList(rt.pixels), rtW, rtH, ui.PixelFormat.rgba8888,
+          (img) {
+        _img?.dispose();
+        _img = img;
+        _decoding = false;
+        if (mounted) setState(() {});
+      });
+    }
+
+    if (_reportWatch.elapsedMilliseconds >= 1000 && _frames > 0) {
+      // ms of pure compute per frame — immune to rAF throttling.
+      _msf = _computeUs / _frames / 1000;
+      _samples.add(_msf);
+      final line = 'BENCH mode=${kIsWasm ? 'wasm' : 'js'} bench=ray '
+          'msf=${_msf.toStringAsFixed(2)} '
+          'avg=${_avg().toStringAsFixed(2)} samples=${_samples.length}';
+      // ignore: avoid_print
+      print(line);
+      SystemChrome.setApplicationSwitcherDescription(
+        ApplicationSwitcherDescription(label: line),
+      );
+      _reportWatch
+        ..reset()
+        ..start();
+      _frames = 0;
+      _computeUs = 0;
+    }
+  }
+
+  double _avg() {
+    if (_samples.isEmpty) return 0;
+    return _samples.reduce((a, b) => a + b) / _samples.length;
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    _img?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text(
+          'RAY TRACER ${rtW}x$rtH — ${kIsWasm ? 'WASM' : 'JS'}',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 24,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          '${_msf.toStringAsFixed(1)} ms/frame   '
+          '(avg ${_avg().toStringAsFixed(1)}, n=${_samples.length})',
+          style: const TextStyle(color: Colors.greenAccent, fontSize: 20),
+        ),
+        const SizedBox(height: 16),
+        AspectRatio(
+          aspectRatio: rtW / rtH,
+          child: Container(
+            margin: const EdgeInsets.symmetric(horizontal: 32),
+            decoration:
+                BoxDecoration(border: Border.all(color: Colors.white24)),
+            child: _img == null
+                ? const SizedBox.expand()
+                : RawImage(image: _img, fit: BoxFit.contain),
+          ),
+        ),
       ],
     );
   }
